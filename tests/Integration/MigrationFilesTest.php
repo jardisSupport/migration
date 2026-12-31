@@ -79,6 +79,8 @@ final class MigrationFilesTest extends TestCase
                 self::APP . 'sqlite/.DS_Store',
                 self::APP . 'sqlite/0001_schema.sql',
                 self::PACKAGE . 'migrations/sqlite/.DS_Store',
+                self::APP . '.git/x',
+                self::APP . 'README.md',
             ], ['app 0001_schema.sql']],
             'package without the dialect is skipped' => [Dialect::Sqlite, [self::PACKAGE . 'sql/mysql.sql'], []],
             'nothing there' => [Dialect::Sqlite, [], []],
@@ -134,6 +136,28 @@ final class MigrationFilesTest extends TestCase
         $this->project->directory(self::APP . 'postgres');
 
         $this->assertRefused('.jardis/.migrations', 'no migrations for sqlite, supported: mysql, postgres.');
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function unknownDirectories(): array
+    {
+        return [
+            'driver name in the application' => [self::APP . 'pgsql', 'mysql, postgres, sqlite'],
+            'MariaDB in the application' => [self::APP . 'mariadb', 'mysql, postgres, sqlite'],
+            'application name in a package' => [self::PACKAGE . 'migrations/postgres', 'mysql, pgsql, sqlite'],
+        ];
+    }
+
+    #[DataProvider('unknownDirectories')]
+    public function testDirectoryOfNoDialectIsRefused(string $directory, string $allowed): void
+    {
+        $this->project->directory($directory);
+        $this->assertRefused($directory, $allowed);
+
+        $this->project->write(self::SCHEMA, self::VERSION . "-- state: draft\n\n" . self::BODY);
+        $this->assertRefused($directory, $allowed);
     }
 
     public function testMissingInitialSchemaIsRefused(): void

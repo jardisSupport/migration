@@ -100,7 +100,7 @@ new Migration(
 )
 ```
 
-The package reads no environment variable; you decide what "production" is. The connection must use `PDO::ERRMODE_EXCEPTION` (the PHP default) and must not have an open transaction. The dialect follows from the PDO driver name: `mysql` (MySQL and MariaDB), `pgsql`, `sqlite`.
+The package reads no environment variable; you decide what "production" is. The connection must use `PDO::ERRMODE_EXCEPTION` (the PHP default) and must not have an open transaction. On MySQL and MariaDB `autocommit` must be on (the default); with it off, everything would be lost when the connection ends. The dialect follows from the PDO driver name: `mysql` (MySQL and MariaDB), `pgsql`, `sqlite`.
 
 ---
 
@@ -149,7 +149,7 @@ MariaDB reads `mysql`.
 
 **Run order:** first the packages (vendor directories starting with `jardis`, vendors and packages by name; per package `resources/sql/<driver>.sql`, then its migrations), then the application. Within a directory the file names are sorted byte by byte.
 
-**Supported dialects of an application:** an existing dialect directory means "this database is supported". As soon as one of the three exists, the one of the connected database must exist too, and it must contain `0001_schema.sql`, the initial schema.
+**Supported dialects of an application:** an existing dialect directory means "this database is supported". As soon as one of the three exists, the one of the connected database must exist too, and it must contain `0001_schema.sql`, the initial schema. Any other directory next to them is refused (`pgsql` or `mariadb`, for example), and so is one in `resources/migrations/` of a package that is not `mysql`, `pgsql` or `sqlite`; hidden directories are ignored.
 
 ---
 
@@ -184,7 +184,11 @@ ALTER TABLE contact ADD COLUMN phone VARCHAR(50);
 - File names are four digits, `_`, a name of `a-z`, `0-9` and `-`, then `.sql`. Hidden files are ignored; any other file in a migration directory is refused.
 - Files must be regular files; a symlink must not lead out of the project (application files) or out of the package (package files).
 
-**Statements** end with `;`. Comments are dropped, and a `;` inside quoted text or a comment does not split (dollar quotes in PostgreSQL; backslash escapes and `#` comments in MySQL/MariaDB). A statement starting with `USE`, `PRAGMA`, `BEGIN`, `START TRANSACTION`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT` or `RELEASE` is refused.
+**Statements** end with `;`. Comments are dropped, and a `;` inside quoted text or a comment does not split (dollar quotes and `E'...'` in PostgreSQL; backslash escapes and `#` comments in MySQL/MariaDB). A statement starting with `USE`, `PRAGMA`, `BEGIN`, `START TRANSACTION`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT` or `RELEASE` is refused, and so is a `SET` of `autocommit`.
+
+A quote or `/*` comment without its end is refused, and for MySQL and MariaDB also an executable comment (`/*! ... */`, `/*M! ... */`), as mysqldump writes them: write its content as plain SQL. Result rows of a statement are read and dropped.
+
+**Session variables:** on MySQL and MariaDB a run that continues after a failure uses a new connection and does not repeat the finished statements, so a variable set earlier in the file (`SET @x = ...`) is gone; do not let later statements depend on one.
 
 **Checksum:** sha256 over everything after the first blank line. The header does not count, so changing `state` from `draft` to `fixed` keeps existing databases valid.
 
@@ -196,12 +200,12 @@ All of this happens before the first statement runs.
 
 | Situation | Outcome |
 |---|---|
-| connection without `ERRMODE_EXCEPTION`, or with an open transaction | refused |
-| broken file name, header, encoding, symlink; dialect directory or `0001_schema.sql` missing | `InvalidMigrationFile` |
+| connection without `ERRMODE_EXCEPTION`, with an open transaction, or with `autocommit` off (MySQL, MariaDB) | refused |
+| broken file name, header, encoding, symlink; quote or comment without its end; executable comment; unknown directory next to the dialects; dialect directory or `0001_schema.sql` missing | `InvalidMigrationFile` |
 | `$production` and `state: draft` | refused |
 | another process is migrating longer than `$waitSeconds` | refused (SQLite can also report `MigrationFailed`, "could not start") |
 | a file that has run was changed | refused |
-| a new file has the name of a recorded file under another number, and that file is gone | refused |
+| a new file has the name of a recorded file under another number, or its unchanged content under another name, and that file is gone | refused |
 | a forbidden statement in a file that has not finished | refused |
 | a file that ran only in part no longer exists | refused |
 | a file that ran completely no longer exists | reported, the run goes on |

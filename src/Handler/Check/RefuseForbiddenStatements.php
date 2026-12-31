@@ -7,11 +7,17 @@ namespace JardisSupport\Migration\Handler\Check;
 use JardisSupport\Migration\Data\MigrationFile;
 use JardisSupport\Migration\Exception\MigrationRefused;
 
-/** Statements that would end the transaction of the file or leave the database the version table belongs to. */
+/**
+ * Statements that would end the transaction of the file, leave the database the version table belongs to, or switch
+ * off the automatic commit the version table relies on.
+ */
 final class RefuseForbiddenStatements
 {
-    private const FORBIDDEN = '/^(?:USE|PRAGMA|'
-        . 'BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE)\b/i';
+    private const FORBIDDEN = '/^(?:(?:USE|PRAGMA|'
+        . 'BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE)\b|'
+        . 'SET\b(?:.*,)?\s*(?:@@)?'
+        . '(?:(?:SESSION|LOCAL|GLOBAL|PERSIST|PERSIST_ONLY)[\s.]+)?'
+        . '`?autocommit`?\s*:?=)/is';
 
     /**
      * @param list<string> $statements

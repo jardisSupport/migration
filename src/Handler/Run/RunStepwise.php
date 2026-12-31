@@ -49,7 +49,7 @@ final class RunStepwise
     {
         ($this->saveEntry)(($this->buildEntry)($planned, $number - 1, $number));
         try {
-            $this->pdo->exec($statement);
+            $this->execute($statement);
         } catch (PDOException $exception) {
             $next = $this->clearRunning($planned, $number - 1)
                 ? sprintf('Correct the file from statement %d on and start again, it continues there.', $number)
@@ -62,6 +62,24 @@ final class RunStepwise
                 $next,
             ), $exception);
         }
+    }
+
+    /**
+     * Reads every result to its end: an open one would block the version table, and a procedure can report its error
+     * behind the first result.
+     */
+    private function execute(string $sql): void
+    {
+        $result = $this->pdo->query($sql);
+        if ($result === false) {
+            return;
+        }
+        do {
+            while ($result->columnCount() > 0 && $result->fetch(PDO::FETCH_NUM) !== false) {
+                continue;
+            }
+        } while ($result->nextRowset());
+        $result->closeCursor();
     }
 
     private function clearRunning(PlannedMigration $planned, int $done): bool

@@ -213,16 +213,55 @@ final class MigrationTest extends TestCase
         unset($stillConnected);
     }
 
+    #[DataProvider('databases')]
+    public function testStatementsWithResultRowsRunLikeAnyOther(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->later('0002_rows.sql', "INSERT INTO address (id) VALUES (1), (2);\nSELECT id FROM address;\n"
+            . "INSERT INTO contact (id, name) VALUES (1, 'a ? :b');\n");
+        $expected = [$this->label(self::SCHEMA), $this->label('0002_rows.sql')];
+        self::assertSame($expected, $this->migrate()->applied);
+        self::assertSame([[1, 'a ? :b']], $this->rows('SELECT id, name FROM contact'));
+        if ($this->database->dialect !== Dialect::MySql) {
+            return;
+        }
+
+        $this->pdo->exec('DROP PROCEDURE IF EXISTS rows_then_error');
+        $this->pdo->exec('CREATE PROCEDURE rows_then_error() BEGIN SELECT 1; INSERT INTO nowhere VALUES (1); END');
+        $rows = "ANALYZE TABLE address;\nPREPARE p FROM 'SELECT id FROM address';\nEXECUTE p;\n"
+            . "DEALLOCATE PREPARE p;\nCREATE TABLE made%1\$d (id INTEGER);\n%2\$s;\n";
+        foreach (['0003_a.sql' => true, '0004_b.sql' => false] as $file => $isEmulated) {
+            $this->pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, $isEmulated);
+            $this->pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $isEmulated);
+            $number = (int) $isEmulated;
+            $this->later($file, sprintf($rows, $number, 'CALL rows_then_error()'));
+            self::assertStringContainsString('statement 6 failed', $this->failure(MigrationFailed::class));
+            $this->later($file, sprintf($rows, $number, 'SELECT id FROM address'));
+            self::assertSame([$this->label($file)], $this->migrate()->applied);
+            self::assertCount(0, $this->rows("SELECT id FROM made$number"));
+        }
+        $this->pdo->exec('DROP PROCEDURE rows_then_error');
+    }
+
     /**
      * Each case prepares a database and files; the run must stop with the message and change nothing.
      *
-     * @return array<string, array{0: \Closure(self): void, 1: list<string>, 2?: bool}>
+     * @return array<string, array{0: \Closure(self): void, 1: list<string>, 2?: bool, 3?: list<string>}>
      */
     public static function refusals(): array
     {
         $path = '/' . self::SCHEMA . ': ';
+        $autocommit = [];
+        $forms = ['set autocommit=0', 'SET GLOBAL autocommit = 1', 'SET @x = 1, @@session.autocommit := 0'];
+        foreach ($forms as $form) {
+            $autocommit[$form] = [static function (self $t) use ($form): void {
+                $t->schema('draft');
+                $t->later(self::PHONE, self::ADD_PHONE . $form . ";\n");
+            }, ['/' . self::PHONE . ': statement 2 is not allowed', $form]];
+        }
 
-        return [
+        return $autocommit + [
             'draft in production' => [static fn (self $t) => $t->schema('draft'), [$path, 'still a draft'], true],
             'file changed after it ran' => [static function (self $t): void {
                 $t->schema('draft');
@@ -239,6 +278,19 @@ final class MigrationTest extends TestCase
                     $t->project->root . '/' . $t->label('0003_add-phone.sql'),
                 );
             }, ['/0003_add-phone.sql: ', 'ran in this database as ' . self::PHONE, 'make db-reset']],
+            'file renamed after it ran' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->later(self::PHONE, self::ADD_PHONE);
+                $t->migrate();
+                rename(
+                    $t->project->root . '/' . $t->label(self::PHONE),
+                    $t->project->root . '/' . $t->label('0002_phone.sql'),
+                );
+            }, ['/0002_phone.sql: ', 'ran in this database as ' . self::PHONE, 'make db-reset']],
+            'table with a numeric name is missing' => [static function (self $t): void {
+                $t->pdo->exec('CREATE TABLE contact (id INTEGER PRIMARY KEY)');
+                $t->schema('draft', "-- table: contact (id)\n-- table: 123 (id)\n");
+            }, [$path, "Missing:\ntable 123\n"]],
             'only a part of the tables' => [static function (self $t): void {
                 $t->pdo->exec('CREATE TABLE contact (id INTEGER PRIMARY KEY)');
                 $t->schema('draft');
@@ -259,17 +311,26 @@ final class MigrationTest extends TestCase
                 $t->schema('draft');
                 $t->pdo->beginTransaction();
             }, ['open transaction']],
+            'autocommit off' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->pdo->exec('SET autocommit = 0');
+            }, ['autocommit'], false, ['mysql', 'mariadb']],
         ];
     }
 
     /**
      * @param \Closure(self): void $prepare
      * @param list<string> $texts
+     * @param list<string> $names databases the case applies to
      */
     #[DataProvider('refusals')]
-    public function testRefusesBeforeAnythingRuns(\Closure $prepare, array $texts, bool $production = false): void
-    {
-        foreach (TestDatabase::NAMES as $name) {
+    public function testRefusesBeforeAnythingRuns(
+        \Closure $prepare,
+        array $texts,
+        bool $production = false,
+        array $names = TestDatabase::NAMES,
+    ): void {
+        foreach ($names as $name) {
             $this->tearDown();
             $this->setUp();
             $this->open($name);

@@ -8,6 +8,7 @@ use Closure;
 use JardisSupport\Migration\Data\Dialect;
 use JardisSupport\Migration\Data\MigrationFile;
 use JardisSupport\Migration\Exception\InvalidMigrationFile;
+use JardisSupport\Migration\Handler\File\CheckDialectDirectories;
 use JardisSupport\Migration\Handler\File\FindAppFiles;
 use JardisSupport\Migration\Handler\File\FindPackageFiles;
 use JardisSupport\Migration\Handler\File\ListDirectory;
@@ -30,10 +31,16 @@ final class MigrationFiles
         $listDirectory = (new ListDirectory())->__invoke(...);
         $resolvePath = (new ResolvePath())->__invoke(...);
         $listMigrations = (new ListMigrations($listDirectory, $resolvePath))->__invoke(...);
+        $checkDirectories = (new CheckDialectDirectories($listDirectory))->__invoke(...);
         $parseHeader = (new ParseHeader())->__invoke(...);
 
-        $this->findPackageFiles = (new FindPackageFiles($listDirectory, $resolvePath, $listMigrations))->__invoke(...);
-        $this->findAppFiles = (new FindAppFiles($listMigrations))->__invoke(...);
+        $this->findPackageFiles = (new FindPackageFiles(
+            $listDirectory,
+            $resolvePath,
+            $listMigrations,
+            $checkDirectories,
+        ))->__invoke(...);
+        $this->findAppFiles = (new FindAppFiles($listMigrations, $checkDirectories))->__invoke(...);
         $this->readMigration = (new ReadMigration($parseHeader))->__invoke(...);
         $this->splitStatements = (new SplitStatements())->__invoke(...);
     }
@@ -55,9 +62,10 @@ final class MigrationFiles
 
     /**
      * @return list<string> the statements of the file without comments and without the closing `;`
+     * @throws InvalidMigrationFile when a part of the text would be lost
      */
     public function statements(MigrationFile $migration): array
     {
-        return ($this->splitStatements)($migration->body, $this->dialect);
+        return ($this->splitStatements)($migration->body, $this->dialect, $migration->file->label);
     }
 }

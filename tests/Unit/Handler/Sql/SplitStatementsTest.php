@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JardisSupport\Migration\Tests\Unit\Handler\Sql;
 
 use JardisSupport\Migration\Data\Dialect;
+use JardisSupport\Migration\Exception\InvalidMigrationFile;
 use JardisSupport\Migration\Handler\Sql\SplitStatements;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -46,10 +47,13 @@ final class SplitStatementsTest extends TestCase
             'escaped backslash before the quote' => [$mysql, "A 'x\\\\'; B", ["A 'x\\\\'", 'B']],
             'backslash in an identifier is text' => [$mysql, 'A `x\\`; B', ['A `x\\`', 'B']],
             'backslash is text' => [$notMysql, "A 'x\\'; B", ["A 'x\\'", 'B']],
+            'backslash escapes in an E literal' => [$postgres, "A E'it\\'s;'; B", ["A E'it\\'s;'", 'B']],
+            'E at the end of a word opens no E literal' => [$postgres, "A LIKE'x\\'; B", ["A LIKE'x\\'", 'B']],
             'dollar quote' => [$postgres, "DO $$ a; 'b; -- c; $$; B", ["DO $$ a; 'b; -- c; $$", 'B']],
             'tagged dollar quote' => [$postgres, 'DO $t$ a; $$ b; $t$; B', ['DO $t$ a; $$ b; $t$', 'B']],
             'dollar quote inside a literal' => [$postgres, "A '$$'; B '$$'; C", ["A '$$'", "B '$$'", 'C']],
             'dollar in an identifier' => [$postgres, 'A x$y$z; B x$y$z', ['A x$y$z', 'B x$y$z']],
+            'executable comment is a comment elsewhere' => [$notMysql, 'A /*!1 x */; /*M! y */ B', ['A', 'B']],
             'dollar is text' => [$notPostgres, 'A $$; B $$', ['A $$', 'B $$']],
         ];
     }
@@ -62,7 +66,46 @@ final class SplitStatementsTest extends TestCase
     public function testSplitsByTheRulesOfTheDialect(array $dialects, string $sql, array $expected): void
     {
         foreach ($dialects as $dialect) {
-            self::assertSame($expected, (new SplitStatements())($sql, $dialect), $dialect->name);
+            self::assertSame($expected, (new SplitStatements())($sql, $dialect, 'x.sql'), $dialect->name);
+        }
+    }
+
+    /**
+     * @return array<string, array{0: list<Dialect>, 1: string, 2: string}>
+     */
+    public static function refusedTexts(): array
+    {
+        $all = Dialect::cases();
+        $mysql = [Dialect::MySql];
+
+        return [
+            'open comment' => [$all, "A;\n/* B;\nC;", '"/*" is never closed: /* B;'],
+            'comment end shares the star' => [$all, 'A; /*/ B;', '"/*" is never closed'],
+            'open single quote' => [$all, "A; B 'x; C;", "\"'\" is never closed: 'x; C;"],
+            'open double quote' => [$all, 'A "x; C;', '""" is never closed'],
+            'open backtick' => [$all, 'A `x; C;', '"`" is never closed'],
+            'escaped closing quote' => [$mysql, "A 'x\\'; B;", "\"'\" is never closed"],
+            'backslash at the end' => [$mysql, "A 'x\\", "\"'\" is never closed"],
+            'open dollar quote' => [[Dialect::Postgres], 'DO $t$ a; $$; B;', '"$t$" is never closed'],
+            'executable comment' => [$mysql, 'A; /*!40101 SET x = 1 */; B', 'executable comment: /*!40101 SET x = 1 */'],
+            'executable comment of MariaDB' => [$mysql, 'A /*M!100100 B */;', 'executable comment: /*M!100100 B */'],
+        ];
+    }
+
+    /**
+     * @param list<Dialect> $dialects
+     */
+    #[DataProvider('refusedTexts')]
+    public function testRefusesTextThatWouldBeLost(array $dialects, string $sql, string $problem): void
+    {
+        foreach ($dialects as $dialect) {
+            try {
+                (new SplitStatements())($sql, $dialect, 'x.sql');
+                self::fail('not refused for ' . $dialect->name);
+            } catch (InvalidMigrationFile $exception) {
+                self::assertSame('x.sql', $exception->path);
+                self::assertStringContainsString($problem, $exception->getMessage());
+            }
         }
     }
 }

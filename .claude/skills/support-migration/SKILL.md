@@ -22,7 +22,7 @@ public function statements(Data\MigrationFile $migration): array    // list<stri
 // enum Data\Dialect: MySql = 'mysql', Postgres = 'pgsql', Sqlite = 'sqlite'
 ```
 - `$report`: `Closure(string): void`, one line per event. `$production`: refuses `state: draft`; the package reads no env variable.
-- PDO: `ERRMODE_EXCEPTION`, no open transaction. Driver `mysql` (also MariaDB), `pgsql`, `sqlite`.
+- PDO: `ERRMODE_EXCEPTION`, no open transaction, `autocommit` on (MySQL, MariaDB). Driver `mysql` (also MariaDB), `pgsql`, `sqlite`.
 
 ## USAGE
 ```php
@@ -50,7 +50,7 @@ The message names the way out; show it unchanged. `PDOException` passes through 
 
 - Order: packages by name (SQL file, then migrations), then application; within a directory by file name, bytewise.
 - `.jardis/.migrations` MUST be in the application image; if it is missing the run succeeds with package files only.
-- If any application dialect directory exists, the connected one must exist and contain `0001_schema.sql`.
+- If any application dialect directory exists, the connected one must exist and contain `0001_schema.sql`. Any other non-hidden directory beside the dialects is refused (application: `postgres`, not `pgsql`; package: `pgsql`; never `mariadb`).
 - Name: `^\d{4}_[a-z0-9-]+\.sql$`; hidden files ignored, other files refused.
 
 ## FORMAT
@@ -61,14 +61,14 @@ The message names the way out; show it unchanged. `PDOException` passes through 
 
 CREATE TABLE IF NOT EXISTS contact (id INTEGER PRIMARY KEY, name VARCHAR(50));
 ```
-Later files: line 1, blank line, SQL. Refused statement starts: `USE PRAGMA BEGIN START TRANSACTION COMMIT END ROLLBACK ABORT SAVEPOINT RELEASE`. No `BEGIN ... END` bodies, no `DELIMITER`.
+Later files: line 1, blank line, SQL. Refused statement starts: `USE PRAGMA BEGIN START TRANSACTION COMMIT END ROLLBACK ABORT SAVEPOINT RELEASE`, and `SET ... autocommit`. Also refused: quote or `/*` comment without its end, executable comments `/*! ... */` (MySQL, MariaDB). No `BEGIN ... END` bodies, no `DELIMITER`.
 
 ## RULES
 - Never edit, rename or renumber a file that has run; add a new file. Checksum = body after the first blank line (header excluded).
 - Package `resources/sql/<driver>.sql`: unchanged after the first release (comment and blank lines excepted); new changes go to `resources/migrations/`.
 - Version table `jardis_migration` (key: source, file name). Change it by hand only with the SQL from a refusal message.
 - PostgreSQL, SQLite: one transaction per file, a failure leaves the file without effect.
-- MySQL, MariaDB: progress per statement. After a reported error correct from that statement on and rerun. After an interrupted run: check the statement no longer runs, check whether its change exists, execute the matching `UPDATE` from the message, rerun.
+- MySQL, MariaDB: progress per statement. After a reported error correct from that statement on and rerun. After an interrupted run: check the statement no longer runs, check whether its change exists, execute the matching `UPDATE` from the message, rerun. Session variables (`SET @x`) do not survive the continuation: no later statement may depend on one.
 - Existing database: if `0001` is not recorded and all `-- table:` tables and columns exist (names only), it is recorded without running; only a part → refused; none → it runs. Package files always run.
 
 ## DOES NOT DO

@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace JardisSupport\Migration\Handler\Connection;
 
+use JardisSupport\Migration\Data\Dialect;
 use JardisSupport\Migration\Exception\MigrationRefused;
 use PDO;
 
-/** Refuses a connection that would hide SQL errors or whose open transaction could undo the version table. */
+/** Refuses a connection that would hide SQL errors or lose the version table with an open transaction. */
 final class CheckConnection
 {
-    public function __construct(private readonly PDO $pdo)
+    public function __construct(private readonly PDO $pdo, private readonly Dialect $dialect)
     {
     }
 
@@ -25,5 +26,18 @@ final class CheckConnection
         if ($this->pdo->inTransaction()) {
             throw new MigrationRefused('The connection has an open transaction. Migrate before you start one.');
         }
+        if ($this->dialect === Dialect::MySql && !$this->commitsAutomatically()) {
+            throw new MigrationRefused(
+                'The connection has autocommit switched off, the migration would be lost. '
+                . 'Run "SET autocommit = 1" first.',
+            );
+        }
+    }
+
+    private function commitsAutomatically(): bool
+    {
+        $statement = $this->pdo->query('SELECT @@autocommit');
+
+        return $statement !== false && (int) $statement->fetchAll(PDO::FETCH_COLUMN)[0] === 1;
     }
 }

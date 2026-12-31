@@ -16,11 +16,13 @@ final class FindPackageFiles
      * @param Closure(string): list<string> $listDirectory
      * @param Closure(string, string, string): string $resolvePath
      * @param Closure(string, string, string, string): list<LocatedFile> $listMigrations
+     * @param Closure(string, string, list<string>): void $checkDirectories
      */
     public function __construct(
         private readonly Closure $listDirectory,
         private readonly Closure $resolvePath,
         private readonly Closure $listMigrations,
+        private readonly Closure $checkDirectories,
     ) {
     }
 
@@ -60,7 +62,9 @@ final class FindPackageFiles
             $path = ($this->resolvePath)($projectRoot . '/' . $label, $boundary, $label);
             $files[] = new LocatedFile($source, $fileName, $path, $label, null);
         }
-        $directory = $resources . '/migrations/' . $dialect->value;
+        $migrations = $resources . '/migrations';
+        ($this->checkDirectories)($projectRoot, $migrations, array_column(Dialect::cases(), 'value'));
+        $directory = $migrations . '/' . $dialect->value;
 
         return [...$files, ...($this->listMigrations)($projectRoot, $directory, $boundary, $source)];
     }

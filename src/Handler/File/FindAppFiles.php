@@ -18,17 +18,25 @@ final class FindAppFiles
 
     /**
      * @param Closure(string, string, string, string): list<LocatedFile> $listMigrations
+     * @param Closure(string, string, list<string>): void $checkDirectories
      */
-    public function __construct(private readonly Closure $listMigrations)
-    {
+    public function __construct(
+        private readonly Closure $listMigrations,
+        private readonly Closure $checkDirectories,
+    ) {
     }
 
     /**
      * @return list<LocatedFile>
-     * @throws InvalidMigrationFile when the application supports other dialects only, or the initial schema is missing
+     * @throws InvalidMigrationFile when a directory is no dialect, the application supports other
+     *         dialects only, or the initial schema is missing
      */
     public function __invoke(string $projectRoot, Dialect $dialect): array
     {
+        ($this->checkDirectories)($projectRoot, self::DIRECTORY, array_map(
+            static fn (Dialect $supported): string => $supported->appDirectory(),
+            Dialect::cases(),
+        ));
         $supported = $this->supportedDialects($projectRoot);
         $wanted = $dialect->appDirectory();
         if ($supported !== [] && !in_array($wanted, $supported, true)) {

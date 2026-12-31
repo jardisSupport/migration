@@ -74,7 +74,7 @@ final class Migration
         $buildEntry = (new BuildEntry($hashStatements))->__invoke(...);
         $saveEntry = (new SaveEntry($pdo, $this->dialect))->__invoke(...);
 
-        $this->checkConnection = (new CheckConnection($pdo))->__invoke(...);
+        $this->checkConnection = (new CheckConnection($pdo, $this->dialect))->__invoke(...);
         $this->refuseDraft = (new RefuseDraft())->__invoke(...);
         $this->runLocked = match ($this->dialect) {
             Dialect::MySql => (new LockMySql($pdo, $waitSeconds))->__invoke(...),

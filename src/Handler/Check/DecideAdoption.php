@@ -52,7 +52,7 @@ final class DecideAdoption
     }
 
     /**
-     * @param array<string, list<string>> $tables
+     * @param array<int|string, list<string>> $tables a numeric name is an integer key
      * @param array<string, list<string>> $columns
      * @return list<string>
      */
@@ -60,7 +60,7 @@ final class DecideAdoption
     {
         $missing = [];
         foreach ($tables as $table => $names) {
-            $existing = $columns[strtolower($table)] ?? null;
+            $existing = $columns[strtolower((string) $table)] ?? null;
             if ($existing === null) {
                 $missing[] = 'table ' . $table;
                 continue;

@@ -13,9 +13,11 @@ versioning follows [SemVer](https://semver.org/).
 - **`Migration($projectRoot, $pdo, $production, $report, $waitSeconds = 60)->run(): MigrationResult`** — runs the SQL
   migrations of the installed Jardis packages and of the application exactly once on MySQL, MariaDB, PostgreSQL and
   SQLite. All checks come before the first statement.
+- **Refusals instead of silent loss:** unknown dialect directories, quotes and comments without their end, executable
+  comments (`/*! ... */`), and a connection with `autocommit` off (MySQL, MariaDB).
 - **File locations:** `vendor/jardis*/<package>/resources/sql/<driver>.sql`, `resources/migrations/<driver>/` of a
   package, and `.jardis/.migrations/{mysql|postgres|sqlite}/` of the application. File format version 1.
-- **Version table `jardis_migration`** with checksums; changed, renumbered and partly run files are refused.
+- **Version table `jardis_migration`** with checksums; changed, renumbered, renamed and partly run files are refused.
 - **Parallel starts:** session lock (MySQL, MariaDB, PostgreSQL), transaction per file (SQLite).
 - **Failure handling:** one transaction per file on PostgreSQL and SQLite; progress per statement on MySQL and MariaDB,
   with the SQL to continue after an interrupted run.
