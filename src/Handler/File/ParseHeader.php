@@ -13,7 +13,6 @@ use JardisSupport\Migration\Exception\InvalidMigrationFile;
 final class ParseHeader
 {
     private const FORMAT_VERSION = 1;
-    private const INITIAL_SCHEMA = '0001_schema.sql';
     private const TABLE_LINE = '/^-- table: ([^\s(),"`]+) \(([^\s(),"`]+(?:, [^\s(),"`]+)*)\)$/D';
 
     /**
@@ -23,7 +22,7 @@ final class ParseHeader
     {
         $lines = explode("\n", $header);
         $this->checkVersion($file, array_shift($lines));
-        if ($file->source !== FindAppFiles::SOURCE || $file->fileName !== self::INITIAL_SCHEMA) {
+        if ($file->source !== FindAppFiles::SOURCE || $file->fileName !== FindAppFiles::INITIAL_SCHEMA) {
             if ($lines !== []) {
                 throw $this->invalid($file, sprintf(
                     'unexpected header line "%s". This file takes only the version line, then a blank line.',

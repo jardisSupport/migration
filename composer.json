@@ -1,7 +1,7 @@
 {
     "name": "jardissupport/migration",
     "homepage": "https://jardis.io",
-    "description": "",
+    "description": "Runs the SQL migrations of a PHP application and its packages exactly once in MySQL, MariaDB, PostgreSQL and SQLite — version table, checksums, lock against parallel starts, adoption of existing databases, framework-free",
     "type": "library",
     "license": "MIT",
     "minimum-stability": "stable",

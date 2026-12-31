@@ -38,6 +38,8 @@ final class SplitStatementsTest extends TestCase
             'line comment at the end' => [$all, 'A; -- done;', ['A']],
             'semicolon in quoted identifiers' => [$all, 'A "x;y"; B `x;y`; C', ['A "x;y"', 'B `x;y`', 'C']],
             'doubled quote' => [$all, "A 'it''s;'; B", ["A 'it''s;'", 'B']],
+            'double minus without white space is text' => [$mysql, "A 5--3; B\n--\n; C --", ['A 5--3', 'B', 'C']],
+            'double minus always starts a comment' => [$notMysql, "A 5--3; B\n; C", ['A 5', 'C']],
             'hash comment' => [$mysql, "A; # it's; x\nB", ['A', 'B']],
             'hash is an operator' => [$notMysql, 'A 5 # 3; B', ['A 5 # 3', 'B']],
             'backslash escapes the quote' => [$mysql, "A 'it\\'s;', \"\\\";\"; B", ["A 'it\\'s;', \"\\\";\"", 'B']],

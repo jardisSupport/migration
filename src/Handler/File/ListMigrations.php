@@ -8,7 +8,7 @@ use Closure;
 use JardisSupport\Migration\Data\LocatedFile;
 use JardisSupport\Migration\Exception\InvalidMigrationFile;
 
-/** Files `{NNNN}_{name}.sql` of one migration directory in the order they run. */
+/** Files `{NNNN}_{name}.sql` of one migration directory in the order they run. Hidden files are ignored. */
 final class ListMigrations
 {
     /**
@@ -31,6 +31,9 @@ final class ListMigrations
     {
         $files = [];
         foreach (($this->listDirectory)($projectRoot . '/' . $directory) as $fileName) {
+            if (str_starts_with($fileName, '.')) {
+                continue;
+            }
             $label = $directory . '/' . $fileName;
             if (preg_match('/^\d{4}_([a-z0-9-]+)\.sql$/D', $fileName, $match) !== 1) {
                 throw new InvalidMigrationFile(

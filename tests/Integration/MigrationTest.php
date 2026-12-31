@@ -1,0 +1,408 @@
+<?php
+
+declare(strict_types=1);
+
+namespace JardisSupport\Migration\Tests\Integration;
+
+use JardisSupport\Migration\Data\Dialect;
+use JardisSupport\Migration\Data\MigrationResult;
+use JardisSupport\Migration\Exception\MigrationFailed;
+use JardisSupport\Migration\Exception\MigrationRefused;
+use JardisSupport\Migration\Migration;
+use JardisSupport\Migration\Tests\Support\ProjectDirectory;
+use JardisSupport\Migration\Tests\Support\TestDatabase;
+use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/** Every migration runs once, keeps the data, and stops when something is unclear, on all four databases. */
+final class MigrationTest extends TestCase
+{
+    private const SCHEMA = '0001_schema.sql';
+    private const PHONE = '0002_add-phone.sql';
+    private const TABLES = "-- table: Contact (id, name)\n-- table: address (id)\n";
+    private const CREATE = "CREATE TABLE IF NOT EXISTS contact (id INTEGER PRIMARY KEY, name VARCHAR(50));\n"
+        . "CREATE TABLE IF NOT EXISTS address (id INTEGER PRIMARY KEY);\n";
+    private const ADD_PHONE = "ALTER TABLE contact ADD COLUMN phone VARCHAR(50);\n";
+    private const THREE = "INSERT INTO contact (id, name) VALUES (2, 'two');\n%s;\n"
+        . "INSERT INTO contact (id, name) VALUES (3, 'three');\n";
+
+    private ProjectDirectory $project;
+    private TestDatabase $database;
+    private PDO $pdo;
+    /** @var list<string> */
+    private array $reported = [];
+
+    protected function setUp(): void
+    {
+        $this->project = new ProjectDirectory();
+    }
+
+    protected function tearDown(): void
+    {
+        unset($this->pdo);
+        $this->project->remove();
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function databases(): array
+    {
+        return array_combine(TestDatabase::NAMES, array_map(static fn (string $n): array => [$n], TestDatabase::NAMES));
+    }
+
+    #[DataProvider('databases')]
+    public function testRunsEveryFileOnceAndKeepsTheRows(string $name): void
+    {
+        $this->open($name);
+        $driver = $this->database->dialect->value;
+        $package = sprintf('vendor/jardisx/demo/resources/sql/%s.sql', $driver);
+        $this->project->write($package, 'CREATE TABLE IF NOT EXISTS demo (id INTEGER PRIMARY KEY);');
+        $this->schema('fixed');
+
+        $first = $this->migrate(true);
+        $this->pdo->exec("INSERT INTO contact (id, name) VALUES (1, 'one')");
+        $second = $this->migrate(true);
+        $this->later(self::PHONE, self::ADD_PHONE);
+        $third = $this->migrate(true);
+        $fourth = $this->migrate(true);
+
+        $schema = $this->label(self::SCHEMA);
+        $phone = $this->label(self::PHONE);
+        self::assertEquals(new MigrationResult([$package, $schema], [], []), $first);
+        self::assertEquals(new MigrationResult([], [$package, $schema], []), $second);
+        self::assertEquals(new MigrationResult([$phone], [$package, $schema], []), $third);
+        self::assertEquals(new MigrationResult([], [$package, $schema, $phone], []), $fourth);
+        self::assertSame(["$package: applied.", "$schema: applied.", "$phone: applied."], $this->reported);
+        self::assertSame([[1, 'one', null]], $this->rows('SELECT id, name, phone FROM contact'));
+
+        $sameName = '0003_add-phone.sql';
+        $this->later($sameName, "ALTER TABLE contact ADD COLUMN phone2 VARCHAR(50);\n");
+        self::assertSame([$this->label($sameName)], $this->migrate(true)->applied);
+        if ($name === 'sqlite') {
+            self::assertSame([['wal']], $this->rows('PRAGMA journal_mode'));
+        }
+    }
+
+    #[DataProvider('databases')]
+    public function testTwoProcessesAtOnceRunEveryFileOnce(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->later('0002_slow.sql', $this->database->slowTable('slow', 1) . ";\n");
+        $this->later('0003_row.sql', "INSERT INTO address (id) VALUES (1);\n");
+
+        $processes = [$this->start('go'), $this->start('go'), $this->start('go')];
+        usleep(300_000);
+        $this->project->write('go', '');
+        $applied = [];
+        foreach ($processes as [$process, $output]) {
+            $text = (string) stream_get_contents($output);
+            self::assertSame(0, proc_close($process), $text);
+            array_push($applied, ...json_decode($text, true, 512, JSON_THROW_ON_ERROR));
+        }
+        sort($applied);
+
+        self::assertSame(array_map($this->label(...), [self::SCHEMA, '0002_slow.sql', '0003_row.sql']), $applied);
+        self::assertCount(1, $this->rows('SELECT id FROM address'));
+    }
+
+    #[DataProvider('databases')]
+    public function testFailedStatementContinuesOrLeavesNothing(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->migrate();
+        $this->later('0002_three.sql', sprintf(self::THREE, 'INSERT INTO nowhere (id) VALUES (1)'));
+
+        $message = $this->failure(MigrationFailed::class);
+        self::assertStringContainsString($this->label('0002_three.sql') . ': statement 2 failed', $message);
+        self::assertStringContainsString('INSERT INTO nowhere (id) VALUES (1)', $message);
+        $isStepwise = $this->database->dialect === Dialect::MySql;
+        self::assertSame($isStepwise ? [[2]] : [], $this->rows('SELECT id FROM contact ORDER BY id'));
+
+        $corrected = sprintf(self::THREE, 'INSERT INTO address (id) VALUES (1)');
+        if ($isStepwise) {
+            $this->later('0002_three.sql', str_replace("'two'", "'2'", $corrected));
+            self::assertStringContainsString('ran up to statement 1', $this->failure(MigrationRefused::class));
+            unlink($this->project->root . '/' . $this->label('0002_three.sql'));
+            self::assertStringContainsString('Restore the file', $this->failure(MigrationRefused::class));
+        }
+        $this->later('0002_three.sql', "-- corrected\n" . $corrected);
+        self::assertSame([$this->label('0002_three.sql')], $this->migrate()->applied);
+        self::assertSame([[2], [3]], $this->rows('SELECT id FROM contact ORDER BY id'));
+        self::assertSame([[1]], $this->rows('SELECT id FROM address'));
+        self::assertSame([], $this->migrate()->applied);
+    }
+
+    #[DataProvider('databases')]
+    public function testFailedFirstStatementLeavesTheFileFree(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->migrate();
+        $this->later('0002_wrong.sql', "INSERT INTO nowhere (id) VALUES (1);\n");
+        $this->failure(MigrationFailed::class);
+
+        unlink($this->project->root . '/' . $this->label('0002_wrong.sql'));
+        $this->later('0003_wrong.sql', "INSERT INTO address (id) VALUES (1);\n");
+
+        self::assertSame([$this->label('0003_wrong.sql')], $this->migrate()->applied);
+    }
+
+    /**
+     * MySQL and MariaDB stop and print the SQL for both answers; the other databases have rolled back.
+     */
+    #[DataProvider('databases')]
+    public function testKilledProcessStopsTheNextRunWhereTheOutcomeIsUnknown(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->migrate();
+        $slow = $this->database->slowTable('slow', 4);
+        $this->later('0002_slow.sql', "INSERT INTO address (id) VALUES (1);\n$slow;\nINSERT INTO address (id) VALUES (2);\n");
+        [$process] = $this->start('go');
+        $this->project->write('go', '');
+        usleep(1_500_000);
+        self::assertTrue(proc_get_status($process)['running'], 'the process ended before it was killed');
+        proc_terminate($process, SIGKILL);
+        proc_close($process);
+
+        if ($this->database->dialect === Dialect::MySql) {
+            $message = $this->failure(MigrationRefused::class);
+            self::assertStringContainsString($this->label('0002_slow.sql'), $message);
+            self::assertStringContainsString("inside statement 2, its outcome is unknown:\n$slow\n", $message);
+            self::assertSame($message, $this->failure(MigrationRefused::class), 'it stops until someone has decided');
+            self::assertSame(2, preg_match_all('/^UPDATE .*;$/m', $message, $match));
+            // The server finishes the statement of a killed client; the undone change stands for the other answer.
+            self::assertCount(1, $this->rows("SHOW TABLES LIKE 'slow'"));
+            if ($name === 'mariadb') {
+                $this->pdo->exec('DROP TABLE slow');
+            }
+            $this->pdo->exec($match[0][$name === 'mariadb' ? 1 : 0]);
+        }
+        self::assertSame([$this->label('0002_slow.sql')], $this->migrate()->applied);
+        self::assertSame([[1], [2]], $this->rows('SELECT id FROM address ORDER BY id'));
+        self::assertCount(1, $this->rows('SELECT x FROM slow'));
+    }
+
+    #[DataProvider('databases')]
+    public function testStopsWhenAnotherProcessKeepsTheLock(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $other = $this->database->connect();
+        $inner = null;
+        if ($name === 'sqlite') {
+            $other->exec('BEGIN IMMEDIATE');
+            self::assertStringContainsString('stayed locked', $this->failure(MigrationRefused::class));
+            $other->exec('COMMIT');
+        } else {
+            $run = function () use ($other, &$inner): void {
+                $inner = $this->failure(MigrationRefused::class, $other);
+            };
+            (new Migration($this->project->root, $this->pdo, false, $run))->run();
+            self::assertStringContainsString('Another migration is still running', (string) $inner);
+        }
+
+        $stillConnected = $this->pdo;
+        $this->pdo = $other;
+        $after = $this->migrate();
+        self::assertSame([$this->label(self::SCHEMA)], [...$after->applied, ...$after->skipped]);
+        unset($stillConnected);
+    }
+
+    /**
+     * Each case prepares a database and files; the run must stop with the message and change nothing.
+     *
+     * @return array<string, array{0: \Closure(self): void, 1: list<string>, 2?: bool}>
+     */
+    public static function refusals(): array
+    {
+        $path = '/' . self::SCHEMA . ': ';
+
+        return [
+            'draft in production' => [static fn (self $t) => $t->schema('draft'), [$path, 'still a draft'], true],
+            'file changed after it ran' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->migrate();
+                $t->schema('draft', self::TABLES, self::CREATE . "\n");
+                $t->later(self::PHONE, self::ADD_PHONE);
+            }, [$path, 'ran in this database and was changed', 'make db-reset']],
+            'file renumbered after it ran' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->later(self::PHONE, self::ADD_PHONE);
+                $t->migrate();
+                rename(
+                    $t->project->root . '/' . $t->label(self::PHONE),
+                    $t->project->root . '/' . $t->label('0003_add-phone.sql'),
+                );
+            }, ['/0003_add-phone.sql: ', 'ran in this database as ' . self::PHONE, 'make db-reset']],
+            'only a part of the tables' => [static function (self $t): void {
+                $t->pdo->exec('CREATE TABLE contact (id INTEGER PRIMARY KEY)');
+                $t->schema('draft');
+            }, [$path, "Missing:\ncolumn Contact.name\ntable address\n"]],
+            'tables, but none in the header' => [static function (self $t): void {
+                $t->pdo->exec('CREATE TABLE contact (id INTEGER PRIMARY KEY)');
+                $t->schema('draft', '');
+            }, [$path, 'the header names none']],
+            'transaction statement' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->later(self::PHONE, self::ADD_PHONE . "commit;\n");
+            }, ['/' . self::PHONE . ': statement 2 is not allowed', 'commit']],
+            'hidden SQL errors' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+            }, ['hides SQL errors']],
+            'open transaction' => [static function (self $t): void {
+                $t->schema('draft');
+                $t->pdo->beginTransaction();
+            }, ['open transaction']],
+        ];
+    }
+
+    /**
+     * @param \Closure(self): void $prepare
+     * @param list<string> $texts
+     */
+    #[DataProvider('refusals')]
+    public function testRefusesBeforeAnythingRuns(\Closure $prepare, array $texts, bool $production = false): void
+    {
+        foreach (TestDatabase::NAMES as $name) {
+            $this->tearDown();
+            $this->setUp();
+            $this->open($name);
+            $prepare($this);
+            $observer = $this->database->connect();
+            $before = $this->state($observer);
+
+            $message = $this->failure(MigrationRefused::class, null, $production);
+
+            foreach ($texts as $text) {
+                self::assertStringContainsString($text, $message, $name);
+            }
+            self::assertSame($before, $this->state($observer), $name);
+        }
+    }
+
+    #[DataProvider('databases')]
+    public function testAdoptsACompleteDatabaseAndReportsAMissingFile(string $name): void
+    {
+        $this->open($name);
+        $this->pdo->exec('CREATE TABLE contact (id INTEGER PRIMARY KEY, NAME VARCHAR(50), extra INTEGER)');
+        $this->pdo->exec('CREATE TABLE address (id INTEGER PRIMARY KEY)');
+        $this->pdo->exec("INSERT INTO contact (id, name) VALUES (1, 'one')");
+        $this->schema('fixed', self::TABLES, "CREATE TABLE contact (id INTEGER);\n");
+        $this->later(self::PHONE, self::ADD_PHONE);
+
+        $result = $this->migrate(true);
+        unlink($this->project->root . '/' . $this->label(self::PHONE));
+        $second = $this->migrate(true);
+
+        $schema = $this->label(self::SCHEMA);
+        self::assertEquals(new MigrationResult([$this->label(self::PHONE)], [], [$schema]), $result);
+        self::assertEquals(new MigrationResult([], [$schema], []), $second);
+        self::assertSame([[1, 'one', null]], $this->rows('SELECT id, name, phone FROM contact'));
+        self::assertSame([
+            "$schema: recorded without running, the database has all its tables.",
+            $this->label(self::PHONE) . ': applied.',
+            'app/' . self::PHONE . ': has run, but the file no longer exists.',
+        ], $this->reported);
+    }
+
+    private function open(string $name): void
+    {
+        $this->database = new TestDatabase($name, $this->project->root . '/test.sqlite');
+        $this->pdo = $this->database->connect();
+        $this->database->clear($this->pdo);
+    }
+
+    private function migrate(bool $production = false): MigrationResult
+    {
+        return $this->migration($this->pdo, $production)->run();
+    }
+
+    private function migration(PDO $pdo, bool $production, int $waitSeconds = 30): Migration
+    {
+        return new Migration($this->project->root, $pdo, $production, function (string $line): void {
+            $this->reported[] = $line;
+        }, $waitSeconds);
+    }
+
+    /**
+     * @param class-string<\Throwable> $class
+     */
+    private function failure(string $class, ?PDO $pdo = null, bool $production = false): string
+    {
+        try {
+            $this->migration($pdo ?? $this->pdo, $production, $pdo !== null || !$this->isServer() ? 1 : 30)->run();
+        } catch (MigrationRefused | MigrationFailed $exception) {
+            self::assertInstanceOf($class, $exception, $exception->getMessage());
+
+            return $exception->getMessage();
+        }
+        self::fail('the run did not stop');
+    }
+
+    private function isServer(): bool
+    {
+        return $this->database->dialect !== Dialect::Sqlite;
+    }
+
+    private function schema(string $state, string $tables = self::TABLES, string $body = self::CREATE): void
+    {
+        $this->project->write(
+            $this->label(self::SCHEMA),
+            "-- jardis-migration: 1\n-- state: $state\n$tables\n$body",
+        );
+    }
+
+    private function later(string $fileName, string $body): void
+    {
+        $this->project->write($this->label($fileName), "-- jardis-migration: 1\n\n" . $body);
+    }
+
+    private function label(string $fileName): string
+    {
+        return '.jardis/.migrations/' . $this->database->dialect->appDirectory() . '/' . $fileName;
+    }
+
+    /**
+     * @return array{0: resource, 1: resource} process and its output
+     */
+    private function start(string $startFile): array
+    {
+        $script = dirname(__DIR__) . '/Support/migrate.php';
+        $root = $this->project->root;
+        $process = proc_open(
+            [PHP_BINARY, $script, $this->database->name, $root, $root . '/' . $startFile],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]],
+            $pipes,
+        );
+        self::assertIsResource($process);
+
+        return [$process, $pipes[1]];
+    }
+
+    /**
+     * @return list<list<mixed>>
+     */
+    private function rows(string $sql): array
+    {
+        return $this->pdo->query($sql)->fetchAll(PDO::FETCH_NUM);
+    }
+
+    /**
+     * @return array<mixed> tables with their columns, and the version table
+     */
+    private function state(PDO $pdo): array
+    {
+        $columns = (new \JardisSupport\Migration\Handler\Schema\ReadColumns($pdo, $this->database->dialect))();
+        $entries = isset($columns['jardis_migration'])
+            ? $pdo->query('SELECT * FROM jardis_migration')->fetchAll(PDO::FETCH_NUM)
+            : [];
+
+        return [$columns, $entries];
+    }
+}

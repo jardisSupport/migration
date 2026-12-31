@@ -10,7 +10,7 @@ use JardisSupport\Migration\Data\Dialect;
  * Splits SQL text into statements at each `;` outside of quoted text and comments. Comments are dropped.
  *
  * Dialect rules: a backslash escapes inside quoted text and `#` starts a comment in MySQL only, dollar quotes
- * exist in PostgreSQL only.
+ * exist in PostgreSQL only. In MySQL `--` starts a comment only before white space or at the end.
  */
 final class SplitStatements
 {
@@ -59,7 +59,9 @@ final class SplitStatements
         if ($two === '/*') {
             return $this->after($sql, '*/', $start + 2);
         }
-        if ($two === '--' || ($sql[$start] === '#' && $dialect === Dialect::MySql)) {
+        $isMySql = $dialect === Dialect::MySql;
+        $isDashComment = $two === '--' && (!$isMySql || ord($sql[$start + 2] ?? ' ') <= 32);
+        if ($isDashComment || ($sql[$start] === '#' && $isMySql)) {
             return $this->after($sql, "\n", $start);
         }
 

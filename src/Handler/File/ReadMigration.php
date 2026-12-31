@@ -31,7 +31,7 @@ final class ReadMigration
         }
         $content = str_replace("\r\n", "\n", $content);
         if ($file->name === null) {
-            return new MigrationFile($file, null, $content, hash('sha256', $content));
+            return new MigrationFile($file, null, $content, hash('sha256', $this->withoutCommentLines($content)));
         }
         if (preg_match('//u', $content) !== 1) {
             throw new InvalidMigrationFile($file->label, 'not valid UTF-8. Save the file as UTF-8.');
@@ -44,5 +44,19 @@ final class ReadMigration
         $header = ($this->parseHeader)($file, $parts[0]);
 
         return new MigrationFile($file, $header, $parts[1], hash('sha256', $parts[1]));
+    }
+
+    /**
+     * A package may reword the comments of its first migration in a release without stopping every existing database.
+     * Works on lines, so the checksum never depends on how statements are split.
+     */
+    private function withoutCommentLines(string $sql): string
+    {
+        $lines = array_map(trim(...), explode("\n", $sql));
+
+        return implode("\n", array_filter(
+            $lines,
+            static fn (string $line): bool => $line !== '' && !str_starts_with($line, '--'),
+        ));
     }
 }

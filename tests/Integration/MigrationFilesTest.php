@@ -75,6 +75,11 @@ final class MigrationFilesTest extends TestCase
                 'vendor/jardisx/a/resources/sql/sqlite.sql',
                 'vendor/acme/a/resources/sql/sqlite.sql',
             ], ['jardisx/a sqlite.sql', 'jardisx/b sqlite.sql', 'jardisz/a sqlite.sql']],
+            'hidden files are ignored' => [Dialect::Sqlite, [
+                self::APP . 'sqlite/.DS_Store',
+                self::APP . 'sqlite/0001_schema.sql',
+                self::PACKAGE . 'migrations/sqlite/.DS_Store',
+            ], ['app 0001_schema.sql']],
             'package without the dialect is skipped' => [Dialect::Sqlite, [self::PACKAGE . 'sql/mysql.sql'], []],
             'nothing there' => [Dialect::Sqlite, [], []],
         ];
@@ -131,6 +136,13 @@ final class MigrationFilesTest extends TestCase
         $this->assertRefused('.jardis/.migrations', 'no migrations for sqlite, supported: mysql, postgres.');
     }
 
+    public function testMissingInitialSchemaIsRefused(): void
+    {
+        $this->project->write(self::LATER, self::VERSION . "\n" . self::BODY);
+
+        $this->assertRefused(dirname(self::LATER), '0001_schema.sql is missing');
+    }
+
     /**
      * @return array<string, array{0: string}>
      */
@@ -184,7 +196,7 @@ final class MigrationFilesTest extends TestCase
 
     public function testUnreadableDirectoryAndFileAreRefused(): void
     {
-        $this->project->write(self::LATER, self::VERSION . "\n" . self::BODY);
+        $this->write(self::LATER, self::VERSION . "\n" . self::BODY);
         if (posix_geteuid() === 0) {
             self::markTestSkipped('permissions are not enforced for root');
         }
@@ -244,7 +256,7 @@ final class MigrationFilesTest extends TestCase
     #[DataProvider('invalidContents')]
     public function testInvalidContentIsRefused(string $path, string $content, string $problem): void
     {
-        $this->project->write($path, $content);
+        $this->write($path, $content);
 
         $this->assertRefused($path, $problem);
     }
@@ -263,21 +275,34 @@ final class MigrationFilesTest extends TestCase
             'fixed' => [self::SCHEMA, $fixed, self::BODY],
             'CRLF' => [self::SCHEMA, str_replace("\n", "\r\n", $draft), self::BODY],
             'later file' => [self::LATER, self::VERSION . "\n" . self::BODY, self::BODY],
-            'package SQL counts as a whole' => [$package, "-- Table\n\n" . self::BODY, "-- Table\n\n" . self::BODY],
-            'package SQL with CRLF' => [$package, "A;\r\n\r\nB;\r\n", "A;\n\nB;\n"],
+            'package SQL without comment lines' => [$package, "-- Table\n\nA\n  -- key\n  b;\n", "A\nb;"],
+            'package SQL with CRLF' => [$package, "A;\r\n\r\nB;\r\n", "A;\nB;"],
         ];
     }
 
     #[DataProvider('checksums')]
     public function testChecksumCoversTheBodyWithLfLineEnds(string $path, string $content, string $hashed): void
     {
-        $this->project->write($path, $content);
+        $this->write($path, $content);
 
-        $migration = $this->read()[0];
+        $migrations = $this->read();
+        $migration = end($migrations);
+
+        self::assertNotFalse($migration);
 
         self::assertSame(hash('sha256', $hashed), $migration->checksum);
-        self::assertSame($hashed, $migration->body);
-        self::assertSame($path === self::PACKAGE . 'sql/sqlite.sql', $migration->header === null);
+        $package = $path === self::PACKAGE . 'sql/sqlite.sql';
+        self::assertSame($package ? str_replace("\r\n", "\n", $content) : $hashed, $migration->body);
+        self::assertSame($package, $migration->header === null);
+    }
+
+    /** A later file is valid only next to an initial schema. */
+    private function write(string $path, string $content): void
+    {
+        if ($path === self::LATER) {
+            $this->project->write(self::SCHEMA, self::VERSION . "-- state: draft\n\n" . self::BODY);
+        }
+        $this->project->write($path, $content);
     }
 
     /**

@@ -13,6 +13,7 @@ use JardisSupport\Migration\Exception\InvalidMigrationFile;
 final class FindAppFiles
 {
     public const SOURCE = 'app';
+    public const INITIAL_SCHEMA = '0001_schema.sql';
     private const DIRECTORY = '.jardis/.migrations';
 
     /**
@@ -24,7 +25,7 @@ final class FindAppFiles
 
     /**
      * @return list<LocatedFile>
-     * @throws InvalidMigrationFile when the application supports other dialects only
+     * @throws InvalidMigrationFile when the application supports other dialects only, or the initial schema is missing
      */
     public function __invoke(string $projectRoot, Dialect $dialect): array
     {
@@ -38,7 +39,16 @@ final class FindAppFiles
             ));
         }
 
-        return ($this->listMigrations)($projectRoot, self::DIRECTORY . '/' . $wanted, $projectRoot, self::SOURCE);
+        $directory = self::DIRECTORY . '/' . $wanted;
+        $files = ($this->listMigrations)($projectRoot, $directory, $projectRoot, self::SOURCE);
+        if ($supported !== [] && !in_array(self::INITIAL_SCHEMA, array_column($files, 'fileName'), true)) {
+            throw new InvalidMigrationFile($directory, sprintf(
+                '%s is missing. Restore it, every database starts from it.',
+                self::INITIAL_SCHEMA,
+            ));
+        }
+
+        return $files;
     }
 
     /**
