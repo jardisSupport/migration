@@ -23,7 +23,7 @@ final class RunInTransaction
     /**
      * @param Closure(): array<string, VersionEntry> $readEntries
      * @param Closure(PlannedMigration): VersionEntry $buildEntry
-     * @param Closure(VersionEntry): void $saveEntry
+     * @param Closure(VersionEntry, bool): void $saveEntry
      */
     public function __construct(
         private readonly PDO $pdo,
@@ -48,13 +48,14 @@ final class RunInTransaction
         }
 
         try {
-            if (isset(($this->readEntries)()[$file->source . '/' . $file->fileName])) {
+            $entry = ($this->readEntries)()[$file->source . '/' . $file->fileName] ?? null;
+            if ($entry?->checksum !== $planned->previous?->checksum) {
                 $this->rollBack();
 
                 return false;
             }
             $this->runStatements($planned);
-            ($this->saveEntry)(($this->buildEntry)($planned));
+            ($this->saveEntry)(($this->buildEntry)($planned), $planned->previous !== null);
             $this->commit($file->label);
         } catch (Throwable $exception) {
             $this->rollBack();
@@ -66,7 +67,7 @@ final class RunInTransaction
 
     private function runStatements(PlannedMigration $planned): void
     {
-        foreach ($planned->adopted ? [] : $planned->statements as $index => $statement) {
+        foreach ($planned->pending as $index => $statement) {
             try {
                 $this->pdo->exec($statement);
             } catch (PDOException $exception) {
