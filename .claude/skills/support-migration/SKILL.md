@@ -65,6 +65,7 @@ Later files: line 1, blank line, SQL. Refused statement starts: `USE PRAGMA BEGI
 
 ## RULES
 - Never edit, rename or renumber a file that has run; add a new file. Checksum = body after the first blank line (header excluded).
+- Exception: app `0001_schema.sql` with `state: draft` that ran completely may gain tables; the whole file runs again (`applied`), rows stay. Requires: every statement starts with `CREATE TABLE IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS` or `COMMENT ON`; statements grouped by table in the order of the `-- table:` lines; statements of existing tables unchanged. Otherwise refused. MySQL, MariaDB: after a reported error in that run the earlier version entry comes back; correct and rerun from the start, refused if an added table was already created (drop it or rebuild the development database).
 - Package `resources/sql/<driver>.sql`: unchanged after the first release (comment and blank lines excepted); new changes go to `resources/migrations/`.
 - Version table `jardis_migration` (key: source, file name). Change it by hand only with the SQL from a refusal message.
 - PostgreSQL, SQLite: one transaction per file, a failure leaves the file without effect.

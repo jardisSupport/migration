@@ -6,6 +6,15 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
+### Changed
+
+- **A draft schema may gain tables after it has run.** When `0001_schema.sql` has `state: draft` and the only change is
+  added tables, the run creates them and keeps all rows; before, every change was refused. Any other change, and any
+  change of a `fixed` schema, is still refused with the same message. After a failed statement in such a run the earlier
+  version entry stays in place on every database, so the corrected file is checked against it again.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

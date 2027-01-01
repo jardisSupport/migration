@@ -48,7 +48,8 @@ final class RunInTransaction
         }
 
         try {
-            if (isset(($this->readEntries)()[$file->source . '/' . $file->fileName])) {
+            $entry = ($this->readEntries)()[$file->source . '/' . $file->fileName] ?? null;
+            if ($entry?->checksum !== $planned->previous?->checksum) {
                 $this->rollBack();
 
                 return false;

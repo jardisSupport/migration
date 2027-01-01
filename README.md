@@ -17,7 +17,7 @@
 - **One call** — `new Migration(...)->run()` at deployment or container start
 - **Plain SQL** — no PHP migration classes, no DSL
 - **Package tables included** — installed Jardis packages ship their SQL, the run picks it up
-- **Stops instead of guessing** — changed, renamed or half-run files are refused
+- **Stops instead of guessing** — changed, renamed or half-run files are refused; only a draft schema may [gain tables](#adding-tables-to-a-draft)
 - **MySQL, MariaDB, PostgreSQL, SQLite** — over a plain `PDO` connection
 
 ---
@@ -110,7 +110,7 @@ The package reads no environment variable; you decide what "production" is. The 
 
 | Property | Content |
 |---|---|
-| `applied` | files that ran now |
+| `applied` | files that ran now, including a draft that [gained tables](#adding-tables-to-a-draft) |
 | `skipped` | files that had run before, or that another process ran in the meantime |
 | `adopted` | files recorded without running, because the database already has their tables |
 
@@ -204,7 +204,7 @@ All of this happens before the first statement runs.
 | broken file name, header, encoding, symlink; quote or comment without its end; executable comment; unknown directory next to the dialects; dialect directory or `0001_schema.sql` missing | `InvalidMigrationFile` |
 | `$production` and `state: draft` | refused |
 | another process is migrating longer than `$waitSeconds` | refused (SQLite can also report `MigrationFailed`, "could not start") |
-| a file that has run was changed | refused |
+| a file that has run was changed | refused, except a draft that only [gained tables](#adding-tables-to-a-draft) |
 | a new file has the name of a recorded file under another number, or its unchanged content under another name, and that file is gone | refused |
 | a forbidden statement in a file that has not finished | refused |
 | a file that ran only in part no longer exists | refused |
@@ -219,6 +219,23 @@ In development, the messages suggest `make db-reset`; that target belongs to you
 
 ---
 
+## Adding Tables to a Draft
+
+While `0001_schema.sql` says `state: draft`, it may gain tables after it has run completely. The run then creates them and keeps all rows. It does so only when all of this holds; otherwise the changed file is refused:
+
+- At least one table of the `-- table:` lines is missing in the database.
+- Without the statements of the missing tables, the file has exactly the statements that ran before. A changed, moved or removed statement of an existing table is refused. Comments do not count.
+- Every statement starts with `CREATE TABLE IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS` or `COMMENT ON`, because the whole file runs again.
+- The statements stand table by table, in the order of the `-- table:` lines: each `CREATE TABLE` starts the next table, its indexes and comments follow.
+
+The file is reported as `applied`, and its version entry gets the new checksum. A `fixed` schema never runs again; new tables go into a new migration.
+
+When a statement fails in such a run on MySQL or MariaDB, the earlier version entry comes back. Correct the file and start again; it is checked as above and runs from the start. If the failed run has already created an added table, the next run refuses the file: rebuild the development database, or drop that table and start again.
+
+When the process dies inside statement 1 of such a run and you answer "Change is not there", the next run refuses because the database has only a part of the schema; create the missing table by hand.
+
+---
+
 ## When a Statement Fails
 
 ### PostgreSQL and SQLite
@@ -229,7 +246,7 @@ Each file runs in one transaction together with its version entry: all of it or 
 
 Every schema change commits at once, so the run records its progress statement by statement.
 
-- **The database reports an error** in statement n: statements 1 to n-1 stay. Correct the file **from statement n on** and start again; the run continues there. Changing an earlier statement is refused.
+- **The database reports an error** in statement n: statements 1 to n-1 stay. Correct the file **from statement n on** and start again; the run continues there. Changing an earlier statement is refused. A draft that [gained tables](#adding-tables-to-a-draft) starts over instead.
 - **The process or the connection dies** inside statement n: nobody knows the outcome. The next start refuses and prints the statement and two `UPDATE` statements for `jardis_migration`.
 
 Procedure after an interrupted run:

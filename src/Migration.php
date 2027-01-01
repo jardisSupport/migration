@@ -12,6 +12,7 @@ use JardisSupport\Migration\Data\PlannedMigration;
 use JardisSupport\Migration\Exception\InvalidMigrationFile;
 use JardisSupport\Migration\Exception\MigrationFailed;
 use JardisSupport\Migration\Exception\MigrationRefused;
+use JardisSupport\Migration\Handler\Check\AddsOnlyTables;
 use JardisSupport\Migration\Handler\Check\CheckEntry;
 use JardisSupport\Migration\Handler\Check\CheckRenumbering;
 use JardisSupport\Migration\Handler\Check\DecideAdoption;
@@ -87,6 +88,7 @@ final class Migration
         $this->findMissingFiles = (new FindMissingFiles())->__invoke(...);
         $this->planMigrations = (new PlanMigrations(
             $this->files->statements(...),
+            (new AddsOnlyTables($hashStatements))->__invoke(...),
             (new CheckEntry($hashStatements))->__invoke(...),
             (new RefuseForbiddenStatements())->__invoke(...),
             (new DecideAdoption())->__invoke(...),
