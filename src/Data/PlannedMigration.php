@@ -9,14 +9,14 @@ final readonly class PlannedMigration
 {
     /**
      * @param list<string> $statements all statements of the file
-     * @param int $doneStatements number of statements an earlier run has completed
+     * @param array<int, string> $pending the statements that still have to run, by position in the file
      * @param bool $adopted true when the database already has all tables: the file is recorded and not run
-     * @param VersionEntry|null $previous entry of a finished draft that runs again because tables were added
+     * @param VersionEntry|null $previous entry to replace: the file is a finished draft that gained tables
      */
     public function __construct(
         public MigrationFile $migration,
         public array $statements,
-        public int $doneStatements,
+        public array $pending,
         public bool $adopted,
         public ?VersionEntry $previous = null,
     ) {

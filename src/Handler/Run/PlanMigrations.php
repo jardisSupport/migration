@@ -15,14 +15,16 @@ final class PlanMigrations
 {
     /**
      * @param Closure(MigrationFile): list<string> $splitStatements
-     * @param Closure(MigrationFile, list<string>, VersionEntry, array<string, list<string>>): bool $addsOnlyTables
+     * @param Closure(
+     *     MigrationFile, list<string>, VersionEntry, array<string, list<string>>
+     * ): (array<int, string>|null) $findAddedStatements
      * @param Closure(MigrationFile, list<string>, VersionEntry): void $checkEntry
      * @param Closure(MigrationFile, list<string>): void $refuseForbiddenStatements
      * @param Closure(MigrationFile, list<string>, array<string, list<string>>): bool $decideAdoption
      */
     public function __construct(
         private readonly Closure $splitStatements,
-        private readonly Closure $addsOnlyTables,
+        private readonly Closure $findAddedStatements,
         private readonly Closure $checkEntry,
         private readonly Closure $refuseForbiddenStatements,
         private readonly Closure $decideAdoption,
@@ -42,22 +44,28 @@ final class PlanMigrations
         foreach ($migrations as $migration) {
             $entry = $entries[$migration->file->source . '/' . $migration->file->fileName] ?? null;
             $statements = ($this->splitStatements)($migration);
-            $previous = null;
-            if ($entry !== null && ($this->addsOnlyTables)($migration, $statements, $entry, $columns)) {
-                $previous = $entry;
-            } elseif ($entry !== null) {
+            $added = $entry === null
+                ? null
+                : ($this->findAddedStatements)($migration, $statements, $entry, $columns);
+            if ($entry !== null && $added === null) {
                 ($this->checkEntry)($migration, $statements, $entry);
-                if ($entry->finishedAt !== null) {
-                    continue;
-                }
+            }
+            if ($entry?->finishedAt !== null && $added === null) {
+                continue;
             }
 
             ($this->refuseForbiddenStatements)($migration, $statements);
             $adopted = $entry === null
                 && $migration->header?->state !== null
                 && ($this->decideAdoption)($migration, $statements, $columns);
-            $done = $previous === null ? $entry->doneStatements ?? 0 : 0;
-            $planned[] = new PlannedMigration($migration, $statements, $done, $adopted, $previous);
+            $done = $entry->doneStatements ?? 0;
+            $planned[] = new PlannedMigration(
+                $migration,
+                $statements,
+                $adopted ? [] : $added ?? array_slice($statements, $done, null, true),
+                $adopted,
+                $added === null ? null : $entry,
+            );
         }
 
         return $planned;

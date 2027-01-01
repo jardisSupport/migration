@@ -225,14 +225,12 @@ While `0001_schema.sql` says `state: draft`, it may gain tables after it has run
 
 - At least one table of the `-- table:` lines is missing in the database.
 - Without the statements of the missing tables, the file has exactly the statements that ran before. A changed, moved or removed statement of an existing table is refused. Comments do not count.
-- Every statement starts with `CREATE TABLE IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS` or `COMMENT ON`, because the whole file runs again.
+- Every statement starts with `CREATE TABLE IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS` or `COMMENT ON`.
 - The statements stand table by table, in the order of the `-- table:` lines: each `CREATE TABLE` starts the next table, its indexes and comments follow.
 
-The file is reported as `applied`, and its version entry gets the new checksum. A `fixed` schema never runs again; new tables go into a new migration.
+Only the statements of the missing tables run, so what later migrations changed in the existing tables stays. The file is reported as `applied`, and its version entry gets the new checksum. A `fixed` schema never gains tables; new tables go into a new migration.
 
-When a statement fails in such a run on MySQL or MariaDB, the earlier version entry comes back. Correct the file and start again; it is checked as above and runs from the start. If the failed run has already created an added table, the next run refuses the file: rebuild the development database, or drop that table and start again.
-
-When the process dies inside statement 1 of such a run and you answer "Change is not there", the next run refuses because the database has only a part of the schema; create the missing table by hand.
+PostgreSQL and SQLite create all new tables or none. On MySQL and MariaDB the earlier version entry stays until the last statement has run, so after a failed statement or an interrupted process the next run checks the file as above. If any of the new tables exists by then, it refuses the file: rebuild the development database, or drop the new tables and start again.
 
 ---
 
@@ -246,7 +244,7 @@ Each file runs in one transaction together with its version entry: all of it or 
 
 Every schema change commits at once, so the run records its progress statement by statement.
 
-- **The database reports an error** in statement n: statements 1 to n-1 stay. Correct the file **from statement n on** and start again; the run continues there. Changing an earlier statement is refused. A draft that [gained tables](#adding-tables-to-a-draft) starts over instead.
+- **The database reports an error** in statement n: statements 1 to n-1 stay. Correct the file **from statement n on** and start again; the run continues there. Changing an earlier statement is refused. For a draft that gained tables, see [above](#adding-tables-to-a-draft).
 - **The process or the connection dies** inside statement n: nobody knows the outcome. The next start refuses and prints the statement and two `UPDATE` statements for `jardis_migration`.
 
 Procedure after an interrupted run:

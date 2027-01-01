@@ -11,9 +11,10 @@ versioning follows [SemVer](https://semver.org/).
 ### Changed
 
 - **A draft schema may gain tables after it has run.** When `0001_schema.sql` has `state: draft` and the only change is
-  added tables, the run creates them and keeps all rows; before, every change was refused. Any other change, and any
-  change of a `fixed` schema, is still refused with the same message. After a failed statement in such a run the earlier
-  version entry stays in place on every database, so the corrected file is checked against it again.
+  added tables, the run executes the statements of these tables and keeps all rows; before, every change was refused. Any
+  other change, and any change of a `fixed` schema, is still refused with the same message. The earlier version entry
+  stays until all new tables exist. When a run on MySQL or MariaDB stopped with some of them created, the next one refuses
+  the file: drop the new tables or rebuild the development database.
 
 ## [0.1.0] - 2026-12-31
 

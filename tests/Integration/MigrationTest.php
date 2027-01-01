@@ -13,6 +13,7 @@ use JardisSupport\Migration\Tests\Support\ProjectDirectory;
 use JardisSupport\Migration\Tests\Support\TestDatabase;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /** Every migration runs once, keeps the data, and stops when something is unclear, on all four databases. */
@@ -189,6 +190,56 @@ final class MigrationTest extends TestCase
         self::assertSame([[1, 'one']], $this->rows('SELECT id, name FROM zone'));
     }
 
+    /** The values are no longer unique, so running the old statement again would fail. */
+    #[TestWith(['postgres'])]
+    #[TestWith(['sqlite'])]
+    public function testAddedTableLeavesLaterMigrationsOfTheOldTablesAlone(string $name): void
+    {
+        $this->open($name);
+        $old = self::CREATE . "CREATE UNIQUE INDEX IF NOT EXISTS contact_name ON contact (name);\n";
+        $this->schema('draft', self::TABLES, $old);
+        $this->later('0002_drop.sql', "DROP INDEX contact_name;\n");
+        $this->migrate();
+        $this->pdo->exec("INSERT INTO contact (id, name) VALUES (1, 'same'), (2, 'same')");
+        $this->schema('draft', self::MORE_TABLES, self::CREATE_ACCOUNT . $old);
+
+        self::assertSame([$this->label(self::SCHEMA)], $this->migrate()->applied);
+        self::assertSame([], $this->rows('SELECT id, email FROM account'));
+        self::assertSame([], $this->rows($name === 'postgres'
+            ? "SELECT 1 FROM pg_indexes WHERE indexname = 'contact_name'"
+            : "SELECT 1 FROM sqlite_master WHERE name = 'contact_name'"));
+        self::assertSame([], $this->migrate()->applied);
+    }
+
+    #[TestWith(['mysql'])]
+    #[TestWith(['mariadb'])]
+    public function testKilledProcessKeepsTheProofWhileTablesAreAdded(string $name): void
+    {
+        $this->open($name);
+        $this->schema('draft');
+        $this->migrate();
+        $entry = $this->rows('SELECT * FROM jardis_migration');
+        $slow = str_replace('TABLE', 'TABLE IF NOT EXISTS', $this->database->slowTable('slow', 4)) . ";\n";
+        $tables = "-- table: account (id, email)\n-- table: slow (x)\n" . self::TABLES;
+        $added = self::CREATE_ACCOUNT . $slow;
+        $this->schema('draft', $tables, $added . self::CREATE);
+        $this->migrateAndKill();
+
+        self::assertSame($entry, $this->rows('SELECT * FROM jardis_migration'));
+        self::assertCount(1, $this->rows("SHOW TABLES LIKE 'account'"));
+        $message = $this->failure(MigrationRefused::class);
+        self::assertStringContainsString('was changed afterwards', $message, 'a part of the new tables exists');
+        self::assertStringContainsString('make db-reset', $message);
+
+        $this->pdo->exec('DROP TABLE IF EXISTS account, slow');
+        $this->schema('draft', $tables, $added . str_replace('50', '80', self::CREATE));
+        self::assertStringContainsString('was changed afterwards', $this->failure(MigrationRefused::class));
+        self::assertSame($entry, $this->rows('SELECT * FROM jardis_migration'));
+
+        $this->schema('draft', $tables, $added . self::CREATE);
+        self::assertSame([$this->label(self::SCHEMA)], $this->migrate()->applied);
+    }
+
     #[DataProvider('databases')]
     public function testFailedStatementContinuesOrLeavesNothing(string $name): void
     {
@@ -243,12 +294,7 @@ final class MigrationTest extends TestCase
         $this->migrate();
         $slow = $this->database->slowTable('slow', 4);
         $this->later('0002_slow.sql', "INSERT INTO address (id) VALUES (1);\n$slow;\nINSERT INTO address (id) VALUES (2);\n");
-        [$process] = $this->start('go');
-        $this->project->write('go', '');
-        usleep(1_500_000);
-        self::assertTrue(proc_get_status($process)['running'], 'the process ended before it was killed');
-        proc_terminate($process, SIGKILL);
-        proc_close($process);
+        $this->migrateAndKill();
 
         if ($this->database->dialect === Dialect::MySql) {
             $message = $this->failure(MigrationRefused::class);
@@ -553,6 +599,16 @@ final class MigrationTest extends TestCase
         }
 
         return $applied;
+    }
+
+    private function migrateAndKill(): void
+    {
+        [$process] = $this->start('go');
+        $this->project->write('go', '');
+        usleep(1_500_000);
+        self::assertTrue(proc_get_status($process)['running'], 'the process ended before it was killed');
+        proc_terminate($process, SIGKILL);
+        proc_close($process);
     }
 
     /**
