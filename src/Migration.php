@@ -15,6 +15,7 @@ use JardisSupport\Migration\Exception\MigrationRefused;
 use JardisSupport\Migration\Handler\Check\CheckEntry;
 use JardisSupport\Migration\Handler\Check\CheckRenumbering;
 use JardisSupport\Migration\Handler\Check\DecideAdoption;
+use JardisSupport\Migration\Handler\Check\FindAddedStatements;
 use JardisSupport\Migration\Handler\Check\FindMissingFiles;
 use JardisSupport\Migration\Handler\Check\RefuseDraft;
 use JardisSupport\Migration\Handler\Check\RefuseForbiddenStatements;
@@ -87,6 +88,7 @@ final class Migration
         $this->findMissingFiles = (new FindMissingFiles())->__invoke(...);
         $this->planMigrations = (new PlanMigrations(
             $this->files->statements(...),
+            (new FindAddedStatements($hashStatements))->__invoke(...),
             (new CheckEntry($hashStatements))->__invoke(...),
             (new RefuseForbiddenStatements())->__invoke(...),
             (new DecideAdoption())->__invoke(...),

@@ -15,8 +15,15 @@ final class SaveEntry
     {
     }
 
-    public function __invoke(VersionEntry $entry): void
+    /**
+     * @param bool $replaces true when the file already has an entry that has to go first (PostgreSQL, SQLite)
+     */
+    public function __invoke(VersionEntry $entry, bool $replaces = false): void
     {
+        if ($replaces) {
+            $this->pdo->prepare('DELETE FROM ' . CreateVersionTable::TABLE . ' WHERE source = ? AND file_name = ?')
+                ->execute([$entry->source, $entry->fileName]);
+        }
         $this->pdo->prepare(sprintf(
             '%s INTO %s (source, file_name, checksum, done_statements, done_checksum, running_statement, finished_at) '
             . 'VALUES (?, ?, ?, ?, ?, ?, ?)',

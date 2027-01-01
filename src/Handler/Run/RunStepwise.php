@@ -16,6 +16,7 @@ use PDOException;
  *
  * Before statement n the version table says "n - 1 done, n running". A reported error clears "running", so the next
  * run repeats n. A process that dies leaves it set, and the next run stops there.
+ * While a draft gains tables, its earlier entry stays until the end: it proves that the existing tables are unchanged.
  */
 final class RunStepwise
 {
@@ -36,9 +37,8 @@ final class RunStepwise
      */
     public function __invoke(PlannedMigration $planned): bool
     {
-        $pending = $planned->adopted ? [] : array_slice($planned->statements, $planned->doneStatements);
-        foreach ($pending as $index => $statement) {
-            $this->runStatement($planned, $planned->doneStatements + $index + 1, $statement);
+        foreach ($planned->pending as $index => $statement) {
+            $this->runStatement($planned, $index + 1, $statement);
         }
         ($this->saveEntry)(($this->buildEntry)($planned, null, null));
 
@@ -47,13 +47,20 @@ final class RunStepwise
 
     private function runStatement(PlannedMigration $planned, int $number, string $statement): void
     {
-        ($this->saveEntry)(($this->buildEntry)($planned, $number - 1, $number));
+        if ($planned->previous === null) {
+            ($this->saveEntry)(($this->buildEntry)($planned, $number - 1, $number));
+        }
         try {
             $this->execute($statement);
         } catch (PDOException $exception) {
-            $next = $this->clearRunning($planned, $number - 1)
-                ? sprintf('Correct the file from statement %d on and start again, it continues there.', $number)
-                : 'The outcome is unknown because the connection was lost. The next start says how to go on.';
+            $next = match (true) {
+                $planned->previous !== null =>
+                    'Correct the file and start again. If this run has already created an added table, the next one '
+                    . 'refuses the file: in development, "make db-reset" rebuilds the database and deletes its data.',
+                $this->clearRunning($planned, $number - 1) =>
+                    sprintf('Correct the file from statement %d on and start again, it continues there.', $number),
+                default => 'The outcome is unknown because the connection was lost. The next start says how to go on.',
+            };
             throw new MigrationFailed($planned->migration->file->label, sprintf(
                 "statement %d failed: %s\n%s\n%s",
                 $number,
